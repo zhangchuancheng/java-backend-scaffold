@@ -1,0 +1,15 @@
+# 先把 email 和 code 换成接收验证码的邮箱和邮件里的六位数字。
+@email = student@example.com
+@code = 000000
+
+### 2.9 测试用户注册
+POST http://localhost:8101/api/user/register
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "demo123456",
+  "confirmPassword": "demo123456",
+  "code": "{{code}}",
+  "nickname": "测试用户"
+}
