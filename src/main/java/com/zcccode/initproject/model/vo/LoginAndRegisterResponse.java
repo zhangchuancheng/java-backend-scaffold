@@ -15,4 +15,11 @@ public class LoginAndRegisterResponse {
     private String avatar; // 头像图片地址
     private Integer gender; // '0' 表示女，'1' 表示男，'2' 表示未知（默认）
     private String description; // 个性签名
+
+    /*
+    定义通行证有效时间段
+    最后返回给前端data
+     */
+    private String accessToken;
+    private String refreshToken;
 }

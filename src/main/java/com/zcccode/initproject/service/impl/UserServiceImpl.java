@@ -10,9 +10,12 @@ import com.zcccode.initproject.exception.ThrowUtils;
 import com.zcccode.initproject.service.UserService;
 import com.zcccode.initproject.domain.User;
 import com.zcccode.initproject.mapper.UserMapper;
+import com.zcccode.initproject.model.dto.UserLoginCodeRequest;
+import com.zcccode.initproject.model.dto.UserLoginPasswordRequest;
 import com.zcccode.initproject.model.dto.UserRegisterRequest;
 import com.zcccode.initproject.model.vo.LoginAndRegisterResponse;
 import com.zcccode.initproject.utils.EmailUtil;
+import com.zcccode.initproject.utils.JwtUtil;
 import com.zcccode.initproject.utils.RandomCodeUtil;
 import jakarta.annotation.Resource;
 import org.apache.commons.lang3.StringUtils;
@@ -25,17 +28,25 @@ import org.springframework.util.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 @Service // 创建此对象
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements UserService {
 
     // 核对并删除同一条验证码，避免注册过程中误删新发的验证码。
-    private static final DefaultRedisScript<Long> CONSUME_CAPTCHA = new DefaultRedisScript<>("""
-            if redis.call('GET', KEYS[1]) == ARGV[1] then
-                return redis.call('DEL', KEYS[1])
+    // 两个 Token 一起写入，保证并发登录时 Redis 中的两个值来自同一次签发。
+    private static final DefaultRedisScript<Long> STORE_LOGIN_TOKENS = new DefaultRedisScript<>("""
+            local hasCode = ARGV[5] ~= ''
+            if hasCode and redis.call('GET', KEYS[3]) ~= ARGV[5] then
+                return 0
             end
-            return 0
+            redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+            redis.call('SET', KEYS[2], ARGV[3], 'EX', ARGV[4])
+            if hasCode then
+                redis.call('DEL', KEYS[3])
+            end
+            return 1
             """, Long.class);
 
     @Resource
@@ -43,6 +54,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
 
     @Resource
     private StringRedisTemplate stringRedisTemplate; // 去 Redis 查验证码、存验证码
+
+    @Resource
+    private JwtUtil jwtUtil;
 
     @Override
     public void sendCaptcha(String targetEmail) {
@@ -60,7 +74,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     }
 
     /**
-     * @Transactional 把这次注册里的 MySQL 操作放进一笔事务
+     * @Transactional
+     * 把这次注册里的 MySQL 操作放进一笔事务
      * 成功就提交，失败则回滚
      */
     @Override
@@ -70,8 +85,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         String code = userRegisterRequest.getCode();
 
         // 邮箱去 Redis 查之前发的验证码
-        String redisCode = stringRedisTemplate.opsForValue().get(email); // 利用邮箱去redis找code
-        ThrowUtils.throwIf(redisCode == null || !redisCode.equals(code), ErrorCode.LOGIN_ERROR_CODE); // 空或者不等就报错
+        validateCaptcha(email, code);
 
         // MySQL 查邮箱是否已注册
         boolean emailRegistered = lambdaQuery().eq(User::getEmail, email).exists();
@@ -82,8 +96,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         ThrowUtils.throwIf(!password.equals(userRegisterRequest.getConfirmPassword()), ErrorCode.LOGIN_PASSWORD_ERROR);
 
         // 与本课后续的密码登录示例使用相同的摘要格式，密码盐，md5算摘要
-        String passwordDigest = DigestUtils.md5DigestAsHex((UserConstant.PASSWORD_SALT + password)
-                .getBytes(StandardCharsets.UTF_8));
+        String passwordDigest = digestPassword(password);
 
         // 新用户，给予uid
         long userId = IdUtil.getSnowflake(UserConstant.WORKER_ID, UserConstant.DATA_CENTER_ID).nextId();
@@ -104,9 +117,91 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         // 读回 MySQL 填入的默认值（如密码，需要跳过），例如性别，然后只返回响应体中的用户资料。
         LoginAndRegisterResponse response = BeanUtil.copyProperties(getById(userId), LoginAndRegisterResponse.class);
         // 确认并删除此次验证码
-        Long consumed = stringRedisTemplate.execute(CONSUME_CAPTCHA, List.of(email), code);
+        return createJwt(response, email, code);
+    }
+
+    /**
+     * 重写密码登录
+     */
+    @Override
+    public LoginAndRegisterResponse loginPassword(UserLoginPasswordRequest userLoginPasswordRequest) {
+        String email = userLoginPasswordRequest.getEmail(); // 用户邮箱
+        String password = userLoginPasswordRequest.getPassword(); // 用户密码
+
+        User user = lambdaQuery().eq(User::getEmail, email).one(); // 匹配成功就把对象给user
+        ThrowUtils.throwIf(user == null, ErrorCode.USER_NOT_EXISTS); // 查不到，抛出异常“用户不存在”
+
+        String passwordDigest = digestPassword(password); // 计算摘要：密码盐拼在前面，再把它按 UTF-8 转成字节，计算 MD5
+        ThrowUtils.throwIf(!passwordDigest.equals(user.getPassword()), ErrorCode.LOGIN_ERROR); // 加‘！’，是因为 equals 在“相同”时为真，而 throwIf 需要在“不同”时触发
+
+        return createJwt(BeanUtil.copyProperties(user, LoginAndRegisterResponse.class)); // 返回前端数据
+    }
+
+    /**
+     * 重写验证码登录
+     */
+    @Override
+    public LoginAndRegisterResponse loginCode(UserLoginCodeRequest userLoginCodeRequest) {
+        String email = userLoginCodeRequest.getEmail();
+        String code = userLoginCodeRequest.getCode();
+        validateCaptcha(email, code);
+
+        // 邮箱注册账号
+        User user = lambdaQuery().eq(User::getEmail, email).one();
+        // 验证码属于实际收件邮箱，核对账号时只统一域名的大小写。
+        ThrowUtils.throwIf(user == null || !normalizeEmailDomain(email).equals(normalizeEmailDomain(user.getEmail())),
+                ErrorCode.USER_NOT_EXISTS);
+
+        // 返回data复制到一个新对象
+        LoginAndRegisterResponse response = BeanUtil.copyProperties(user, LoginAndRegisterResponse.class);
+        createJwt(response, email, code); // 核对后redis删除此次验证码
+        return response; // 返回响应
+    }
+
+    private static String digestPassword(String password) {
+        return DigestUtils.md5DigestAsHex((UserConstant.PASSWORD_SALT + password).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String normalizeEmailDomain(String email) {
+        int domainStart = email.lastIndexOf('@') + 1;
+        return email.substring(0, domainStart) + email.substring(domainStart).toLowerCase(Locale.ROOT);
+    }
+
+    // 此次验证码是否与redis中存的一致
+    private void validateCaptcha(String email, String code) {
+        String redisCode = stringRedisTemplate.opsForValue().get(email); // 利用邮箱去redis找code
+        ThrowUtils.throwIf(redisCode == null || !redisCode.equals(code), ErrorCode.LOGIN_ERROR_CODE); // 空或者不等就报错
+    }
+
+    /**
+     * 密码登录的第一步，code设置为空，再去调用creatJwt
+     */
+    private LoginAndRegisterResponse createJwt(LoginAndRegisterResponse response) {
+        return createJwt(response, response.getEmail(), "");
+    }
+
+    /**
+     * 注册，密码登录，验证码登录共用
+     */
+    private LoginAndRegisterResponse createJwt(LoginAndRegisterResponse response, String email, String code) {
+        String userId = response.getUserId().toString();
+        String accessToken = jwtUtil.generate(userId,
+                UserConstant.ACCESS_TOKEN_EXPIRE_TIME, UserConstant.ACCESS_TOKEN_UNIT); // 写入uid和有效时长
+        String refreshToken = jwtUtil.generate(userId,
+                UserConstant.REFRESH_TOKEN_EXPIRE_TIME, UserConstant.REFRESH_TOKEN_UNIT);
+
+        List<String> keys = List.of(UserConstant.ACCESS_TOKEN_PREFIX + userId,
+                UserConstant.REFRESH_TOKEN_PREFIX + userId, email);
+        String accessSeconds = Long.toString(UserConstant.ACCESS_TOKEN_UNIT.toSeconds(UserConstant.ACCESS_TOKEN_EXPIRE_TIME));
+        String refreshSeconds = Long.toString(UserConstant.REFRESH_TOKEN_UNIT.toSeconds(UserConstant.REFRESH_TOKEN_EXPIRE_TIME));
+        // 验证并删除验证码
+        Long consumed = stringRedisTemplate.execute(STORE_LOGIN_TOKENS, keys,
+                accessToken, accessSeconds, refreshToken, refreshSeconds, code);
+        ThrowUtils.throwIf(consumed == null, ErrorCode.SYSTEM_ERROR);
         // 验证码过期，或者redis保存值改变，抛出异常
-        ThrowUtils.throwIf(!Long.valueOf(1).equals(consumed), ErrorCode.LOGIN_ERROR_CODE);
+        ThrowUtils.throwIf(!Long.valueOf(1).equals(consumed), ErrorCode.LOGIN_ERROR_CODE); // 1表示删除，0表示未删除，验证码错误
+        response.setAccessToken(accessToken);
+        response.setRefreshToken(refreshToken);
         return response;
     }
 }

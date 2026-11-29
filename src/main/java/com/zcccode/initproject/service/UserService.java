@@ -2,6 +2,8 @@ package com.zcccode.initproject.service;
 
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.zcccode.initproject.domain.User;
+import com.zcccode.initproject.model.dto.UserLoginCodeRequest;
+import com.zcccode.initproject.model.dto.UserLoginPasswordRequest;
 import com.zcccode.initproject.model.dto.UserRegisterRequest;
 import com.zcccode.initproject.model.vo.LoginAndRegisterResponse;
 
@@ -11,4 +13,8 @@ public interface UserService extends IService<User> {
     void sendCaptcha(String targetEmail);
 
     LoginAndRegisterResponse register(UserRegisterRequest userRegisterRequest);
+
+    LoginAndRegisterResponse loginPassword(UserLoginPasswordRequest userLoginPasswordRequest);
+
+    LoginAndRegisterResponse loginCode(UserLoginCodeRequest userLoginCodeRequest);
 }

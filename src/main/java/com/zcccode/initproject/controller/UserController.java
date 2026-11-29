@@ -3,6 +3,8 @@ package com.zcccode.initproject.controller;
 import com.zcccode.initproject.common.BaseResponse;
 import com.zcccode.initproject.common.ResultUtils;
 import com.zcccode.initproject.constant.UserConstant;
+import com.zcccode.initproject.model.dto.UserLoginCodeRequest;
+import com.zcccode.initproject.model.dto.UserLoginPasswordRequest;
 import com.zcccode.initproject.model.dto.UserRegisterRequest;
 import com.zcccode.initproject.model.vo.LoginAndRegisterResponse;
 import com.zcccode.initproject.service.UserService;
@@ -41,8 +43,20 @@ public class UserController {
      *返回给客户端的信息
      * 简单说就是把 请求体json 转换为 类中对象 ，验证后注册，成功后转换为 json 返回
      */
-    @PostMapping("/register")
+    @PostMapping("/register") // 注册
     public BaseResponse<LoginAndRegisterResponse> register(@Valid @RequestBody UserRegisterRequest userRegisterRequest) {
         return ResultUtils.success(userService.register(userRegisterRequest));
+    }
+
+    @PostMapping("/login/password") // 密码登录
+    public BaseResponse<LoginAndRegisterResponse> loginPassword( // <T>占位符
+            @Valid @RequestBody UserLoginPasswordRequest userLoginPasswordRequest) {
+        return ResultUtils.success(userService.loginPassword(userLoginPasswordRequest));
+    }
+
+    @PostMapping("/login/code") // 验证码登录
+    public BaseResponse<LoginAndRegisterResponse> loginCode(
+            @Valid @RequestBody UserLoginCodeRequest userLoginCodeRequest) {
+        return ResultUtils.success(userService.loginCode(userLoginCodeRequest));
     }
 }

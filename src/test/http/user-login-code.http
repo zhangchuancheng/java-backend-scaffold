@@ -1,0 +1,15 @@
+# 将注册时填写的邮箱原样填入 email，先发送第一个请求，再把邮件里的六位数字填到 code。
+@email = student@example.com
+@code = 000000
+
+### 4.4 获取登录验证码
+GET http://localhost:8101/api/user/sendCaptcha?targetEmail={{email}}
+
+### 4.4 使用邮箱和验证码登录
+POST http://localhost:8101/api/user/login/code
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "code": "{{code}}"
+}

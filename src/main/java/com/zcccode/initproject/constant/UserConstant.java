@@ -1,5 +1,7 @@
 package com.zcccode.initproject.constant;
 
+import java.util.concurrent.TimeUnit;
+
 /**
  * 用户验证码相关常量。
  */
@@ -18,4 +20,14 @@ public class UserConstant {
     public static final int WORKER_ID = 1; // 标记后端，防止同一时刻发送同一个uid
 
     public static final int DATA_CENTER_ID = 1; // 标记机房，防止同一后端同一时刻发送同一个uid
+
+    // JWT通行证的有效时长为30min
+    public static final int ACCESS_TOKEN_EXPIRE_TIME = 30;
+    public static final TimeUnit ACCESS_TOKEN_UNIT = TimeUnit.MINUTES;
+    public static final String ACCESS_TOKEN_PREFIX = "access:token:";
+
+    // 刷新令牌的有效期是 7 天（7天内无登录操作，后续需要重新登陆）
+    public static final int REFRESH_TOKEN_EXPIRE_TIME = 7;
+    public static final TimeUnit REFRESH_TOKEN_UNIT = TimeUnit.DAYS;
+    public static final String REFRESH_TOKEN_PREFIX = "refresh:token:";
 }
