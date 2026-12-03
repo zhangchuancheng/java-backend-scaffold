@@ -14,9 +14,11 @@ import com.zcccode.initproject.model.dto.UserLoginCodeRequest;
 import com.zcccode.initproject.model.dto.UserLoginPasswordRequest;
 import com.zcccode.initproject.model.dto.UserRegisterRequest;
 import com.zcccode.initproject.model.vo.LoginAndRegisterResponse;
+import com.zcccode.initproject.model.vo.TokenResponse;
 import com.zcccode.initproject.utils.EmailUtil;
 import com.zcccode.initproject.utils.JwtUtil;
 import com.zcccode.initproject.utils.RandomCodeUtil;
+import io.jsonwebtoken.Claims;
 import jakarta.annotation.Resource;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.dao.DuplicateKeyException;
@@ -36,9 +38,17 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
 
     // 核对并删除同一条验证码，避免注册过程中误删新发的验证码。
     // 两个 Token 一起写入，保证并发登录时 Redis 中的两个值来自同一次签发。
+    /*
+    脚本
+    hasCode代表验证码登录的时候，核对无误后把验证码删除
+     */
     private static final DefaultRedisScript<Long> STORE_LOGIN_TOKENS = new DefaultRedisScript<>("""
             local hasCode = ARGV[5] ~= ''
             if hasCode and redis.call('GET', KEYS[3]) ~= ARGV[5] then
+                return 0
+            end
+            local previousRefreshToken = ARGV[6]
+            if previousRefreshToken and redis.call('GET', KEYS[2]) ~= previousRefreshToken then
                 return 0
             end
             redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
@@ -156,6 +166,45 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         LoginAndRegisterResponse response = BeanUtil.copyProperties(user, LoginAndRegisterResponse.class);
         createJwt(response, email, code); // 核对后redis删除此次验证码
         return response; // 返回响应
+    }
+
+    @Override
+    public boolean logout(String userId) {
+        // 将两个令牌的键名都放进同一个列表，然后delete
+        stringRedisTemplate.delete(List.of(
+                UserConstant.ACCESS_TOKEN_PREFIX + userId,
+                UserConstant.REFRESH_TOKEN_PREFIX + userId));
+        return true;
+    }
+
+    @Override
+    public TokenResponse refreshToken(String refreshToken) {
+        Claims claims = jwtUtil.parse(refreshToken); // 检查旧fT有效与否
+        ThrowUtils.throwIf(claims == null || StringUtils.isBlank(claims.getSubject()),
+                ErrorCode.TOKEN_INVALID, "凭证已失效，请重新登录");
+        String userId = claims.getSubject();
+
+        // 生成新令牌
+        String newAccessToken = jwtUtil.generate(userId,
+                UserConstant.ACCESS_TOKEN_EXPIRE_TIME, UserConstant.ACCESS_TOKEN_UNIT);
+        String newRefreshToken = jwtUtil.generate(userId,
+                UserConstant.REFRESH_TOKEN_EXPIRE_TIME, UserConstant.REFRESH_TOKEN_UNIT);
+
+        // 刷新时验证码留空，Redis 核对旧刷新令牌后才同时替换两个令牌。
+        List<String> keys = List.of(UserConstant.ACCESS_TOKEN_PREFIX + userId,
+                UserConstant.REFRESH_TOKEN_PREFIX + userId);
+        String accessSeconds = Long.toString(UserConstant.ACCESS_TOKEN_UNIT.toSeconds(UserConstant.ACCESS_TOKEN_EXPIRE_TIME));
+        String refreshSeconds = Long.toString(UserConstant.REFRESH_TOKEN_UNIT.toSeconds(UserConstant.REFRESH_TOKEN_EXPIRE_TIME));
+        Long updated = stringRedisTemplate.execute(STORE_LOGIN_TOKENS, keys,
+                newAccessToken, accessSeconds, newRefreshToken, refreshSeconds, "", refreshToken);
+        ThrowUtils.throwIf(updated == null, ErrorCode.SYSTEM_ERROR);
+        ThrowUtils.throwIf(!Long.valueOf(1).equals(updated),
+                ErrorCode.TOKEN_INVALID, "凭证已过期或在其他地方登录");
+
+        return TokenResponse.builder()
+                .accessToken(newAccessToken)
+                .refreshToken(newRefreshToken)
+                .build();
     }
 
     private static String digestPassword(String password) {

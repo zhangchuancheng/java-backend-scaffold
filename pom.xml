@@ -12,7 +12,7 @@
     <artifactId>InitProject</artifactId>
     <version>0.0.1-SNAPSHOT</version>
     <name>InitProject</name>
-    <description>InitProject</description>
+    <description>基于 Spring Boot、MySQL 和 Redis 的 Java 后端脚手架，支持邮箱验证码注册、密码和验证码登录、JWT 鉴权、令牌刷新及退出登录。</description>
     <url/>
     <licenses>
         <license/>
